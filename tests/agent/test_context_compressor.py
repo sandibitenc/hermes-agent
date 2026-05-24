@@ -198,6 +198,34 @@ class TestNonStringContent:
         kwargs = mock_call.call_args.kwargs
         assert "temperature" not in kwargs
 
+    def test_rate_limited_runtime_error_is_not_marked_as_no_provider(self):
+        from agent.google_code_assist import CodeAssistError
+
+        with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+            c = ContextCompressor(
+                model="gpt-5.5",
+                provider="google-gemini-cli",
+                summary_model_override="gemini-3-flash-preview",
+                quiet_mode=True,
+            )
+
+        messages = [
+            {"role": "user", "content": "do something"},
+            {"role": "assistant", "content": "ok"},
+        ]
+        error = CodeAssistError(
+            "Gemini quota exhausted",
+            code="code_assist_rate_limited",
+            status_code=429,
+        )
+
+        with patch("agent.context_compressor.call_llm", side_effect=error):
+            summary = c._generate_summary(messages)
+
+        assert summary is None
+        assert c._last_summary_error == "Gemini quota exhausted"
+        assert c._last_summary_error != "no auxiliary LLM provider configured"
+
     def test_summary_prompt_avoids_filter_sensitive_handoff_framing(self):
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]

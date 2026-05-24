@@ -1082,16 +1082,29 @@ The user has requested that this compaction PRIORITISE preserving all informatio
             self._summary_model_fallen_back = False
             self._last_summary_error = None
             return self._with_summary_prefix(summary)
-        except RuntimeError:
-            # No provider configured — long cooldown, unlikely to self-resolve
-            self._summary_failure_cooldown_until = time.monotonic() + _SUMMARY_FAILURE_COOLDOWN_SECONDS
-            self._last_summary_error = "no auxiliary LLM provider configured"
-            logging.warning("Context compression: no provider available for "
-                            "summary. Middle turns will be dropped without summary "
-                            "for %d seconds.",
-                            _SUMMARY_FAILURE_COOLDOWN_SECONDS)
-            return None
         except Exception as e:
+            # call_llm raises RuntimeError for actual provider-resolution
+            # failures, but provider adapters may subclass RuntimeError for
+            # live HTTP failures (for example CodeAssistError on Gemini 429s).
+            # Only classify the explicit no-provider path as unavailable;
+            # everything else must go through the transient/permanent error
+            # handling below so operators see the real cause.
+            if isinstance(e, RuntimeError):
+                err_text = str(e).lower()
+                is_provider_resolution_failure = (
+                    "no llm provider configured" in err_text
+                    or ("provider" in err_text and "no api key" in err_text)
+                    or "run: hermes setup" in err_text
+                )
+                if is_provider_resolution_failure:
+                    # No provider configured — long cooldown, unlikely to self-resolve
+                    self._summary_failure_cooldown_until = time.monotonic() + _SUMMARY_FAILURE_COOLDOWN_SECONDS
+                    self._last_summary_error = "no auxiliary LLM provider configured"
+                    logging.warning("Context compression: no provider available for "
+                                    "summary. Middle turns will be dropped without summary "
+                                    "for %d seconds.",
+                                    _SUMMARY_FAILURE_COOLDOWN_SECONDS)
+                    return None
             # If the summary model is different from the main model and the
             # error looks permanent (model not found, 503, 404), fall back to
             # using the main model instead of entering cooldown that leaves
